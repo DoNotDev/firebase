@@ -47,6 +47,7 @@ import {
   createDefaultUserProfile,
   hasRoleAccess,
   wrapAuthError,
+  getI18nInstance,
 } from '@donotdev/core';
 
 import {
@@ -275,7 +276,7 @@ export class FirebaseAuth implements AuthProvider {
         // Clear pending auth partnerId on success
         safeSessionStorage.removeItem('pendingAuthPartnerId');
 
-        toast('success', 'Signed in successfully!');
+        toast('success', getI18nInstance().t('toast.signedIn', { ns: 'auth' }));
       }
       // Note: null redirectResult is normal (no redirect in progress), no action needed
     } catch (error: unknown) {
@@ -564,7 +565,7 @@ export class FirebaseAuth implements AuthProvider {
 
     try {
       const result = await this.sdk.signInWithEmail(email, password);
-      toast('success', 'Signed in successfully!');
+      toast('success', getI18nInstance().t('toast.signedIn', { ns: 'auth' }));
       this.storeState.setPartnerState('password', PARTNER_STATE.IDLE);
       return this.createAuthResult(result.user);
     } catch (error: unknown) {
@@ -620,7 +621,7 @@ export class FirebaseAuth implements AuthProvider {
           },
         });
       }
-      toast('success', 'Account created successfully!');
+      toast('success', getI18nInstance().t('toast.accountCreated', { ns: 'auth' }));
       this.storeState.setPartnerState('password', PARTNER_STATE.IDLE);
       return this.createAuthResult(result.user, true);
     } catch (error: unknown) {
@@ -757,7 +758,7 @@ export class FirebaseAuth implements AuthProvider {
           return null;
         }
 
-        toast('success', 'Signed in successfully!');
+        toast('success', getI18nInstance().t('toast.signedIn', { ns: 'auth' }));
         this.storeState.setPartnerState(partnerId, PARTNER_STATE.IDLE);
         return this.createAuthResult(result.user);
       } else {
@@ -838,7 +839,7 @@ export class FirebaseAuth implements AuthProvider {
 
       if (authMethod === 'popup') {
         const result = await this.sdk.linkWithPopup(currentUser, provider);
-        toast('success', `Successfully linked ${partnerId} account!`);
+        toast('success', getI18nInstance().t('toast.linkedPartner', { ns: 'auth', partner: partnerId }));
         this.storeState.setPartnerState(partnerId, PARTNER_STATE.IDLE);
         return this.createAuthResult(result.user);
       } else {
@@ -961,7 +962,7 @@ export class FirebaseAuth implements AuthProvider {
 
     try {
       const result = await this.sdk.signInWithGoogleCredential(credential);
-      toast('success', 'Signed in with Google!');
+      toast('success', getI18nInstance().t('toast.signedInGoogle', { ns: 'auth' }));
       this.storeState.setPartnerState('google', PARTNER_STATE.IDLE);
       return this.createAuthResult(result.user);
     } catch (error: unknown) {
@@ -995,7 +996,7 @@ export class FirebaseAuth implements AuthProvider {
     try {
       const result = await this.sdk.getRedirectResult();
       if (result?.user) {
-        toast('success', 'Signed in successfully!');
+        toast('success', getI18nInstance().t('toast.signedIn', { ns: 'auth' }));
         return this.createAuthResult(result.user);
       }
       return null;
@@ -1091,7 +1092,7 @@ export class FirebaseAuth implements AuthProvider {
       this.clearAccountLinkingState();
 
       // Show success toast
-      toast('success', 'Accounts linked successfully!');
+      toast('success', getI18nInstance().t('accountLinked', { ns: 'auth' }));
     } catch (error: unknown) {
       this.clearAccountLinkingState();
       throw handleError(error, {
@@ -1129,7 +1130,7 @@ export class FirebaseAuth implements AuthProvider {
         );
       }
       await this.sdk.sendSignInLinkToEmail(email, actionCodeSettings);
-      toast('success', 'Sign-in link sent to your email!');
+      toast('success', getI18nInstance().t('toast.signInLinkSent', { ns: 'auth' }));
     } catch (error) {
       throw handleError(error, {
         userMessage: 'Failed to send sign-in link',
@@ -1160,7 +1161,7 @@ export class FirebaseAuth implements AuthProvider {
 
     try {
       const result = await this.sdk.signInWithEmailLink(email, emailLink);
-      toast('success', 'Signed in successfully!');
+      toast('success', getI18nInstance().t('toast.signedIn', { ns: 'auth' }));
       this.storeState.setPartnerState('emailLink', PARTNER_STATE.IDLE);
       return this.createAuthResult(result.user);
     } catch (error: unknown) {
@@ -1221,7 +1222,7 @@ export class FirebaseAuth implements AuthProvider {
       };
       await this.sdk.sendPasswordResetEmail(email, actionCodeSettings);
       this.security?.audit({ type: 'auth.password.reset' });
-      toast('success', 'Password reset email sent!');
+      toast('success', getI18nInstance().t('toast.passwordResetSent', { ns: 'auth' }));
     } catch (error) {
       throw handleError(error, {
         userMessage: 'Failed to send password reset email',
@@ -1281,7 +1282,7 @@ export class FirebaseAuth implements AuthProvider {
 
     try {
       await this.sdk.updatePassword(user, newPassword);
-      toast('success', 'Password updated successfully!');
+      toast('success', getI18nInstance().t('toast.passwordUpdated', { ns: 'auth' }));
     } catch (error) {
       throw handleError(error, {
         userMessage: 'Failed to update password',
@@ -1319,7 +1320,7 @@ export class FirebaseAuth implements AuthProvider {
       );
       await this.sdk.sendEmailVerification(user);
       // Don't change status to VERIFIED - it stays PENDING until user verifies
-      toast('success', 'Verification email sent!');
+      toast('success', getI18nInstance().t('toast.verificationSent', { ns: 'auth' }));
     } catch (error) {
       // Reset to previous status on error
       this.storeState.setEmailVerificationStatus(
@@ -1619,7 +1620,7 @@ export class FirebaseAuth implements AuthProvider {
       safeSessionStorage.removeItem('accountLinkingInfo');
       await this.clearCachedClaims();
       await this.sdk.signOut();
-      toast('info', 'Signed out successfully');
+      toast('info', getI18nInstance().t('toast.signedOut', { ns: 'auth' }));
     } catch (error) {
       throw handleError(error, {
         userMessage: 'Failed to sign out',
@@ -1799,7 +1800,7 @@ export class FirebaseAuth implements AuthProvider {
       // 2. Delete Firebase Auth user (framework responsibility - ALWAYS)
       await this.sdk.deleteUser(user);
 
-      toast('success', 'Account deleted successfully');
+      toast('success', getI18nInstance().t('toast.accountDeleted', { ns: 'auth' }));
     };
 
     try {

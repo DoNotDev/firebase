@@ -12,6 +12,7 @@
 
 import type {
   IStorageAdapter,
+  PrivateUploadResult,
   UploadOptions,
   UploadResult,
 } from '@donotdev/core';
@@ -28,8 +29,15 @@ import {
 // Firebase Storage Adapter
 // =============================================================================
 
+/** Why private files are rejected: Firebase download URLs are permanent bearer URLs */
+const PRIVATE_FILES_UNSUPPORTED =
+  'Private files are not supported: Firebase Storage download URLs are permanent (anyone with the URL can read the file) and signed URLs need the Admin SDK. Remove fieldSpecific.private or use a storage adapter with a private store (e.g. SupabaseStorageAdapter with privateBucket).';
+
 /**
  * Firebase Storage adapter implementing IStorageAdapter.
+ *
+ * Private files (`uploadPrivate`, `deletePrivate`, `getSignedUrl`) are rejected with an
+ * error: Firebase Storage has no client-side short-lived signed URL.
  *
  * @example
  * ```typescript
@@ -42,7 +50,7 @@ import {
  * });
  * ```
  *
- * @version 0.1.0
+ * @version 0.2.0
  * @since 0.5.0
  */
 export class FirebaseStorageAdapter implements IStorageAdapter {
@@ -107,5 +115,35 @@ export class FirebaseStorageAdapter implements IStorageAdapter {
     } catch (error) {
       throw wrapStorageError(error, 'FirebaseStorageAdapter', 'getUrl', path);
     }
+  }
+
+  async uploadPrivate(
+    _file: File | Blob,
+    options?: UploadOptions
+  ): Promise<PrivateUploadResult> {
+    throw wrapStorageError(
+      new Error(PRIVATE_FILES_UNSUPPORTED),
+      'FirebaseStorageAdapter',
+      'uploadPrivate',
+      options?.storagePath || ''
+    );
+  }
+
+  async deletePrivate(path: string): Promise<void> {
+    throw wrapStorageError(
+      new Error(PRIVATE_FILES_UNSUPPORTED),
+      'FirebaseStorageAdapter',
+      'deletePrivate',
+      path
+    );
+  }
+
+  async getSignedUrl(path: string): Promise<string> {
+    throw wrapStorageError(
+      new Error(PRIVATE_FILES_UNSUPPORTED),
+      'FirebaseStorageAdapter',
+      'getSignedUrl',
+      path
+    );
   }
 }

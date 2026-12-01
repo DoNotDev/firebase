@@ -14,6 +14,7 @@ import type { FirebaseError } from 'firebase/app';
 import { toast } from '@donotdev/components';
 import {
   handleError,
+  getI18nInstance,
   isDev,
   type AuthResult,
   type AuthPartnerId,
@@ -130,7 +131,11 @@ export async function handleSmartRecovery(
 
   // Network issues → retry with backoff
   if (code === 'auth/network-request-failed') {
-    toast('info', 'Connection issue - retrying...');
+    toast({
+      id: 'firebase-retry',
+      toastType: 'info',
+      title: getI18nInstance().t('toast.retryConnection', { ns: 'auth' }),
+    });
     try {
       return await retryWithBackoff(operation, deps);
     } catch (retryError) {
@@ -145,7 +150,11 @@ export async function handleSmartRecovery(
 
   // Rate limiting → exponential backoff
   if (code === 'auth/too-many-requests') {
-    toast('info', 'Rate limited - retrying with backoff...');
+    toast({
+      id: 'firebase-retry',
+      toastType: 'info',
+      title: getI18nInstance().t('toast.retryRateLimit', { ns: 'auth' }),
+    });
     try {
       return await retryWithExponentialBackoff(operation, deps);
     } catch (retryError) {
@@ -159,7 +168,11 @@ export async function handleSmartRecovery(
 
   // Internal errors → retry with delay
   if (code === 'auth/internal-error') {
-    toast('info', 'Temporary issue - retrying...');
+    toast({
+      id: 'firebase-retry',
+      toastType: 'info',
+      title: getI18nInstance().t('toast.retryTemporary', { ns: 'auth' }),
+    });
     try {
       return await retryWithDelay(operation, deps);
     } catch (retryError) {

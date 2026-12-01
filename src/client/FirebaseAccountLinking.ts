@@ -19,6 +19,7 @@ import {
   type AccountLinkingInfo,
   safeSessionStorage,
   isDev,
+  getI18nInstance,
 } from '@donotdev/core';
 import { getAuthMethod, type AuthMethod } from '@donotdev/core';
 
@@ -63,7 +64,7 @@ export async function handleOAuthLinking(
       console.warn(
         '[FirebaseAccountLinking] No email found for account linking'
       );
-    toast('error', 'Could not determine account email');
+    toast('error', getI18nInstance().t('toast.linkNoEmail', { ns: 'auth' }));
     throw error;
   }
 
@@ -105,7 +106,7 @@ export async function handleOAuthLinking(
     email
   );
   if (!existingProvider) {
-    toast('error', 'Could not determine existing account type');
+    toast('error', getI18nInstance().t('toast.linkNoExistingType', { ns: 'auth' }));
     throw error;
   }
 
@@ -171,7 +172,7 @@ async function handleOAuthToEmailLinking(
   safeSessionStorage.setItem('accountLinkingInfo', JSON.stringify(linkingInfo));
   toast(
     'info',
-    `Please sign in with your password to link your ${attemptedProvider} account`
+    getI18nInstance().t('toast.linkSignInPassword', { ns: 'auth', provider: attemptedProvider })
   );
   return null; // Manual sign-in required
 }
@@ -195,7 +196,7 @@ async function handleOAuthToEmailLinkLinking(
   safeSessionStorage.setItem('accountLinkingInfo', JSON.stringify(linkingInfo));
   toast(
     'info',
-    `Please check your email for a sign-in link to link your ${attemptedProvider} account`
+    getI18nInstance().t('toast.linkCheckEmail', { ns: 'auth', provider: attemptedProvider })
   );
   return null; // Manual sign-in required
 }
@@ -213,7 +214,7 @@ async function handleOAuthToOAuthLinking(
 ): Promise<AuthResult | null> {
   toast(
     'info',
-    `Account linking required. Signing you in with ${existingProvider} to link your ${attemptedProvider} account...`
+    getI18nInstance().t('toast.linkRequired', { ns: 'auth', existing: existingProvider, provider: attemptedProvider })
   );
 
   // Store linking info for after user signs in
@@ -234,7 +235,7 @@ async function handleOAuthToOAuthLinking(
   if (authMethod === 'popup') {
     toast(
       'info',
-      `You have an existing ${existingProvider} account. Opening popup to link accounts...`
+      getI18nInstance().t('toast.linkPopup', { ns: 'auth', existing: existingProvider })
     );
 
     try {
@@ -258,7 +259,7 @@ async function handleOAuthToOAuthLinking(
       ) {
         toast(
           'error',
-          'Popup was blocked. Please allow popups for this site and try again, or use a different browser.'
+          getI18nInstance().t('toast.popupBlocked', { ns: 'auth' })
         );
         // Clear linking state since we can't complete it
         safeSessionStorage.removeItem('accountLinkingInfo');
@@ -272,7 +273,7 @@ async function handleOAuthToOAuthLinking(
   } else {
     toast(
       'info',
-      `You have an existing ${existingProvider} account. Redirecting to link accounts...`
+      getI18nInstance().t('toast.linkRedirect', { ns: 'auth', existing: existingProvider })
     );
 
     await deps.sdk.signInWithRedirect(provider);
@@ -293,7 +294,7 @@ async function handlePasswordToOAuthLinking(
   // Long toast explaining manual linking requirement
   toast(
     'info',
-    `We can't automatically link password/email accounts. First sign in using your original method, then go to Profile → Link accounts to connect this provider.`
+    getI18nInstance().t('toast.linkManual', { ns: 'auth' })
   );
 
   // Store linking info for after user signs in (if they want to link later)
@@ -323,7 +324,7 @@ async function handleEmailLinkToOAuthLinking(
   // Long toast explaining manual linking requirement
   toast(
     'info',
-    `We can't automatically link password/email accounts. First sign in using your original method, then go to Profile → Link accounts to connect this provider.`
+    getI18nInstance().t('toast.linkManual', { ns: 'auth' })
   );
 
   // Store linking info for after user signs in (if they want to link later)
