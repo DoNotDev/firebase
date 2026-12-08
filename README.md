@@ -40,6 +40,10 @@ import { batchWrite, getActiveSubscription } from '@donotdev/firebase/server';
 - `validation.ts` - Server-only validation functions
 - `uniqueness.ts` - Server-only uniqueness functions
 
+### Build Entry (framework tooling only)
+
+`@donotdev/firebase/enforcement` (`firebaseEnforcement`): the Firebase side of the `EnforcementProvider` contract (`@donotdev/types`). `dn deploy` reads the rules files the app's `firebase.json` names (`firestore.rules`, `storage.rules`) through it and deploys them in one `firebase deploy --only firestore:rules,storage`. The rules are written by hand today; generating them from the entities belongs in this entry. Never imported by an app; the CLI bundle inlines it.
+
 ## Features
 
 - **Data Transformation**: Convert between Firestore and application formats

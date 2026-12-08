@@ -30,8 +30,14 @@
 import type { Firestore } from 'firebase/firestore';
 
 import {
+  assertCanWrite,
   BulkCollisionError,
+  describeEntity,
   detectBulkCollisions,
+  ERROR_CODES,
+  getEntityByCollection,
+  getRoleFromClaims,
+  USER_ROLES,
   wrapCrudError,
   validateWithSchema,
   ensureSpreadable,
@@ -46,6 +52,7 @@ import type {
   QueryOptions,
   PaginatedQueryResult,
   ListSchemaType,
+  WriteAccessCheck,
 } from '@donotdev/core';
 
 import {
@@ -62,9 +69,11 @@ import {
   limit,
   onSnapshot,
   writeBatch,
+  runTransaction,
   transformFirestoreData,
   prepareForFirestore,
   type DocumentData,
+  type DocumentReference,
   type DocumentSnapshot,
   type QuerySnapshot,
   type QueryDocumentSnapshot,
@@ -97,9 +106,19 @@ export type CollectionSubscriptionCallback<T> = (
   error?: Error
 ) => void;
 
+/** Descriptor of each registered entity, built once (`describeEntity`). */
+const DESCRIPTORS = new WeakMap<object, ReturnType<typeof describeEntity>>();
+
 /**
  * Firestore backend adapter
  * Works with any collection dynamically (collection name passed per operation)
+ *
+ * Every write runs the shared write check first (`assertCanWrite`, the rule the CRUD
+ * functions and the Supabase adapter run): the caller's role (ID token claims) reaches the
+ * operation and every field written is one the role may write. Refused: `permission-denied`,
+ * nothing sent. Firestore security rules are not generated: the database itself does not
+ * enforce this rule, a direct SDK write bypasses it (server-held data goes through
+ * `FunctionsAdapter`).
  *
  * @version 0.1.0
  * @since 0.0.1
@@ -186,6 +205,36 @@ export class FirestoreAdapter implements ICrudAdapter {
     }
   }
 
+  /** Role of the caller: `guest` signed out, else from the ID token claims (`getRoleFromClaims`). */
+  private async callerRole(): Promise<string> {
+    const sdk = getFirebaseSDK();
+    const user = sdk.getCurrentUser();
+    if (!user) return USER_ROLES.GUEST;
+    return getRoleFromClaims((await sdk.getIdTokenResult(user)).claims);
+  }
+
+  /**
+   * The shared write check before a write (see the class doc). An update compares with the
+   * stored row the caller passes (`CrudOperationOptions.stored`, the CRUD service's):
+   * unchanged values pass, owner fields it carries are checked. No entity registered for
+   * `collection`: not checked.
+   */
+  private async checkWrite(
+    collectionName: string,
+    checks: ReadonlyArray<Omit<WriteAccessCheck, 'role' | 'uid'>>
+  ): Promise<void> {
+    const entity = getEntityByCollection(collectionName);
+    if (!entity) return;
+    let descriptor = DESCRIPTORS.get(entity);
+    if (!descriptor) {
+      descriptor = describeEntity(entity);
+      DESCRIPTORS.set(entity, descriptor);
+    }
+    const role = await this.callerRole();
+    const uid = getFirebaseSDK().getCurrentUser()?.uid ?? null;
+    for (const check of checks) assertCanWrite(descriptor, { ...check, role, uid });
+  }
+
   async set<T>(
     collectionName: string,
     id: string,
@@ -200,6 +249,10 @@ export class FirestoreAdapter implements ICrudAdapter {
         data,
         'FirestoreAdapter.set'
       );
+      // A set writes the whole document: checked with the create rules
+      await this.checkWrite(collectionName, [
+        { op: 'create', values: validated as Record<string, unknown> },
+      ]);
       const docRef = doc(fs, collectionName, id);
       // Technical fields client-side, the same policy as add.
       const now = new Date().toISOString();
@@ -223,11 +276,15 @@ export class FirestoreAdapter implements ICrudAdapter {
   async update<T>(
     collectionName: string,
     id: string,
-    data: Partial<T>
+    data: Partial<T>,
+    options?: CrudOperationOptions
   ): Promise<Record<string, unknown>> {
     // W7 fix: throw instead of silent no-op when Firestore is unavailable
     const fs = await this.requireFirestore('update', collectionName);
     try {
+      await this.checkWrite(collectionName, [
+        { op: 'update', values: data as Record<string, unknown>, stored: options?.stored },
+      ]);
       const docRef = doc(fs, collectionName, id);
       // Technical fields client-side, the same policy as add.
       const firestoreData = prepareForFirestore({
@@ -253,6 +310,7 @@ export class FirestoreAdapter implements ICrudAdapter {
     // W7 fix: throw instead of silent no-op when Firestore is unavailable
     const fs = await this.requireFirestore('delete', collectionName);
     try {
+      await this.checkWrite(collectionName, [{ op: 'delete' }]);
       const docRef = doc(fs, collectionName, id);
       await deleteDoc(docRef);
     } catch (error) {
@@ -286,6 +344,11 @@ export class FirestoreAdapter implements ICrudAdapter {
    *   `FunctionsAdapter`.
    * - **Order**: each id list in the returned {@link BulkResult} preserves the
    *   input order of the matching bucket.
+   * - **Optimistic locking**: when an update carries `expectedUpdatedAt`, the bulk runs
+   *   in one transaction instead of a batch: each such document's stored `updatedAt`
+   *   (as `get` returns it) is read first, and an update whose version differs is not
+   *   written and fails with `code: 'conflict'` (`i18nKey: 'crud:form.conflict'`); the
+   *   rest commits.
    * - **Errors**: any underlying Firestore failure is wrapped via
    *   `wrapCrudError('FirestoreAdapter', 'bulk', collection)`.
    *
@@ -355,6 +418,12 @@ export class FirestoreAdapter implements ICrudAdapter {
           ? validateWithSchema(schema, u.patch, 'FirestoreAdapter.bulk')
           : u.patch,
       }));
+      // The shared write check of every row: one refusal fails the whole bulk (one commit)
+      await this.checkWrite(collectionName, [
+        ...validatedInserts.map((row) => ({ op: 'create' as const, values: row as Record<string, unknown> })),
+        ...validatedUpdates.map((u) => ({ op: 'update' as const, values: u.patch as Record<string, unknown> })),
+        ...deletes.map(() => ({ op: 'delete' as const })),
+      ]);
 
       // 5. Client-side metadata injection — identical policy to add/update.
       const now = new Date().toISOString();
@@ -377,37 +446,85 @@ export class FirestoreAdapter implements ICrudAdapter {
         },
       }));
 
-      // 6. Stage the batch — preserve input order across all three buckets.
-      const batch = writeBatch(fs);
+      // 6. Stage the writes — preserve input order across all three buckets.
+      //    `skip`: updates refused for a version conflict (not written).
       const colRef = collection(fs, collectionName);
+      const stage = (
+        writer: {
+          set(ref: DocumentReference, data: DocumentData): void;
+          update(ref: DocumentReference, data: DocumentData): void;
+          delete(ref: DocumentReference): void;
+        },
+        skip: ReadonlySet<string>
+      ) => {
+        const insertedIds: string[] = [];
+        for (const payload of insertsWithMetadata) {
+          const ref = doc(colRef);
+          writer.set(ref, prepareForFirestore(payload));
+          insertedIds.push(ref.id);
+        }
+        const updatedIds: string[] = [];
+        for (const u of updatesWithMetadata) {
+          if (skip.has(u.id)) continue;
+          writer.update(doc(fs, collectionName, u.id), prepareForFirestore(u.patch));
+          updatedIds.push(u.id);
+        }
+        const deletedIds: string[] = [];
+        for (const id of deletes) {
+          writer.delete(doc(fs, collectionName, id));
+          deletedIds.push(id);
+        }
+        return { insertedIds, updatedIds, deletedIds };
+      };
 
-      const insertedIds: string[] = [];
-      for (const payload of insertsWithMetadata) {
-        const ref = doc(colRef);
-        batch.set(ref, prepareForFirestore(payload));
-        insertedIds.push(ref.id);
+      // 7a. Updates with an expected version (optimistic locking): one transaction
+      //     reads each stored `updatedAt` (as `get` returns it) and writes everything
+      //     else; an update whose version differs is not written (`conflict`).
+      if (updates.some((u) => u.expectedUpdatedAt !== undefined)) {
+        return await runTransaction(fs, async (tx) => {
+          const conflicts = new Set<string>();
+          for (const u of updates) {
+            if (u.expectedUpdatedAt === undefined) continue;
+            const snap = await tx.get(doc(fs, collectionName, u.id));
+            const stored = snap.exists() ? transformFirestoreData(snap.data()).updatedAt : undefined;
+            if (stored !== undefined && stored !== u.expectedUpdatedAt) conflicts.add(u.id);
+          }
+          const ids = stage(
+            {
+              set: (ref, data) => void tx.set(ref, data),
+              update: (ref, data) => void tx.update(ref, data),
+              delete: (ref) => void tx.delete(ref),
+            },
+            conflicts
+          );
+          return {
+            ...ids,
+            failed: [...conflicts].map((id) => ({
+              op: 'update' as const,
+              id,
+              error: 'Update refused: the document was changed since it was read',
+              code: ERROR_CODES.CONFLICT,
+              i18nKey: 'crud:form.conflict',
+            })),
+          };
+        });
       }
 
-      const updatedIds: string[] = [];
-      for (const u of updatesWithMetadata) {
-        const ref = doc(fs, collectionName, u.id);
-        batch.update(ref, prepareForFirestore(u.patch));
-        updatedIds.push(u.id);
-      }
-
-      const deletedIds: string[] = [];
-      for (const id of deletes) {
-        const ref = doc(fs, collectionName, id);
-        batch.delete(ref);
-        deletedIds.push(id);
-      }
-
-      // 7. Commit atomically.
+      // 7b. Otherwise one batch, committed atomically.
+      const batch = writeBatch(fs);
+      const ids = stage(
+        {
+          set: (ref, data) => void batch.set(ref, data),
+          update: (ref, data) => void batch.update(ref, data),
+          delete: (ref) => void batch.delete(ref),
+        },
+        new Set()
+      );
       await batch.commit();
 
       // 8. Return ids in input order per bucket.
       // One writeBatch commits all or nothing: no per-row failures
-      return { insertedIds, updatedIds, deletedIds, failed: [] };
+      return { ...ids, failed: [] };
     } catch (error) {
       // Preserve BulkCollisionError identity if it somehow bubbled through here.
       if (error instanceof BulkCollisionError) throw error;
@@ -434,6 +551,9 @@ export class FirestoreAdapter implements ICrudAdapter {
       const validated = schema
         ? validateWithSchema(schema, data, 'FirestoreAdapter.add')
         : data;
+      await this.checkWrite(collectionName, [
+        { op: 'create', values: validated as Record<string, unknown> },
+      ]);
       const colRef = await this.getCollectionRef(collectionName);
       if (!colRef)
         throw wrapCrudError(

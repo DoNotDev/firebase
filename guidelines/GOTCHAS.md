@@ -20,7 +20,7 @@ import { getFirestore } from '@donotdev/firebase';
 
 ## Deployment [Phase 4]
 
-**Deploy with `dndev deploy`** - not `firebase deploy`. Manual deploy causes CORS 403 on preflight because Cloud Run blocks unauthenticated OPTIONS by default.
+**Deploy with `dndev deploy`.**
 
 ---
 

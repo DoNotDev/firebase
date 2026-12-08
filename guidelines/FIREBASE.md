@@ -182,8 +182,6 @@ The Next files the framework generates (`sitemap.xml`, `llms.txt`, entity pages'
 
 Firebase 2nd gen Cloud Functions run on Cloud Run. By default, Cloud Run blocks unauthenticated OPTIONS requests (CORS preflight). `dndev deploy` automatically runs `gcloud run services update --no-invoker-iam-check` on all deployed functions.
 
-If you deploy manually with `firebase deploy`, you'll see `403 Forbidden` on CORS preflight. Use `dndev deploy` instead.
-
 ---
 
 ## Environment Variables
@@ -259,7 +257,7 @@ Secrets are auto-loaded by Cloud Functions at runtime. Never put server secrets 
 - Re-download if corrupted
 
 **"CORS error" on function calls**
-- Use `dndev deploy` instead of `firebase deploy` (handles IAM automatically)
+- Deploy with `dndev deploy` (handles IAM automatically)
 - Or run: `gcloud run services update <function-name> --region=<region> --no-invoker-iam-check --project=<project-id>`
 
 **".env values not loading"**
