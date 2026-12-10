@@ -1,6 +1,6 @@
 {
   "name": "@donotdev/firebase",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": false,
   "type": "module",
   "license": "MIT",
@@ -40,8 +40,8 @@
     "valibot": "^1.5.0"
   },
   "peerDependencies": {
-    "@donotdev/components": "^0.4.0",
-    "@donotdev/core": "^0.4.0",
+    "@donotdev/components": "^0.4.1",
+    "@donotdev/core": "^0.4.1",
     "stripe": "^20.4.1"
   },
   "files": [
