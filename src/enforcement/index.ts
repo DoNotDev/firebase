@@ -8,16 +8,16 @@
  * `storage.rules`), deployed with `firebase deploy --only firestore:rules,storage`.
  *
  * Today the rules files are written by hand: `build` reads them, it does not derive them from
- * the entities (it never loads the app's `@donotdev/core`, so every app deploys whatever its
- * core). It reads the entity objects for one check: read conditions and mirror fields are
- * refused (fail loud) until rules are generated from entities (audit item S4). Generating Firestore / Storage rules from the entity
+ * the entities. It reads the entities and the app's rules (`describeEntity`) for one check:
+ * an entity with a rule Firestore cannot enforce for every caller is refused (`unenforceable`,
+ * fail loud) until rules are generated from entities (audit item S4). Generating Firestore / Storage rules from the entity
  * descriptor and the upload storage rule (`describeEntity`, `uploadStorageOf`, as the Supabase
  * enforcement does for Postgres) belongs here, in `build`.
  *
  * Build entry, framework tooling only (`dn deploy`): never re-exported by the browser root
  * (`@donotdev/firebase`) or the server entry (`@donotdev/firebase/server`). It imports
- * nothing at runtime but Node built-ins: the CLI bundle inlines it, so the CLI deploys the
- * rules of an app on any `@donotdev/firebase` version.
+ * nothing at runtime but Node built-ins (core is type-only): the CLI bundle inlines it, so the
+ * CLI deploys the rules of an app on any `@donotdev/firebase` version.
  *
  * @version 0.1.0
  * @since 0.3.9
@@ -32,6 +32,9 @@ import type {
   EnforcementBuildInput,
   EnforcementEntity,
   EnforcementProvider,
+  EnforcedFieldDescriptor,
+  EnforcementRules,
+  EntityEnforcementGap,
 } from '@donotdev/core/server';
 
 /** Deploy targets of the rules, in `firebase deploy --only` order. */
@@ -78,35 +81,71 @@ function rulesFile(section: { rules?: unknown } | undefined): string | undefined
   return typeof rules === 'string' && rules !== '' ? rules : undefined;
 }
 
+/** Operations an entity's `access` audiences cover. */
+const OPERATIONS = ['create', 'read', 'update', 'delete'] as const;
+
 /**
- * Refuses read conditions (`access.readWhen`) and mirror fields: Firestore rules are not
- * generated from the entities yet (audit item S4), so nothing would enforce them on a direct
- * read, and no trigger keeps a mirror in step. Reads the entity objects only (no core import).
- *
- * @param entities - The app's entities
- * @throws Naming every entity and what it declares, and S4
+ * Whether an audience names a rule Firebase does not read: a subscription `tier` or a
+ * `tenantRole` (the rules and the CRUD functions read the caller's role, uid and the row's
+ * owner fields only).
  */
-function refuseReadRules(entities: readonly EnforcementEntity[]): void {
-  const found = entities.flatMap(({ entity }) => {
-    const raw = entity as unknown as {
-      name: string;
-      access?: { readWhen?: readonly unknown[] };
-      fields?: Record<string, { mirror?: unknown }>;
-    };
-    const declared = [
-      ...((raw.access?.readWhen?.length ?? 0) > 0 ? ['access.readWhen'] : []),
-      ...Object.entries(raw.fields ?? {})
-        .filter(([, field]) => field.mirror !== undefined)
-        .map(([name]) => `mirror field ${name}`),
-    ];
-    return declared.length > 0 ? [`${raw.name}: ${declared.join(', ')}`] : [];
-  });
-  if (found.length > 0) {
-    throw new Error(
-      `Firebase cannot enforce read conditions or mirror fields yet: Firestore rules are not generated from entities (audit item S4). ` +
-        `Remove them or use Supabase. ${found.join('; ')}.`
-    );
+function readsTierOrTenant(audience: EnforcedFieldDescriptor['visibleTo']): boolean {
+  return audience.some((rule) => rule.tier !== undefined || rule.tenantRole !== undefined);
+}
+
+/** Why a tier or tenant rule cannot hold on Firebase, and what the app can change. */
+const TIER_OR_TENANT =
+  'a `tier` or `tenantRole` rule: Firebase (Firestore rules, CRUD functions) reads the caller\'s role and the row\'s owners only. Use a role or owner audience, or Supabase.';
+
+/**
+ * The rules of an entity Firebase does not enforce for every caller. On Firebase the rules
+ * the framework enforces server side are the CRUD functions' (`FunctionsAdapter`: role and
+ * owner audiences, role and owner field visibility, field edit rules); the Firestore and
+ * Storage rules files are written by hand (not generated from the entities, audit item S4).
+ * What neither can hold is refused, never deployed half enforced:
+ * - a `tier` or `tenantRole` rule in `access`, a field's `visibility` or `editable`;
+ * - a tenant scope (`scope`);
+ * - read conditions (`access.readWhen`) and mirror fields (no generated rule, no trigger);
+ * - `vector` fields (no index or search generated).
+ *
+ * Not refused, held by the CRUD functions only: required fields. Firestore has no `required`
+ * check like the generated Supabase CHECK, so the Firebase create / update functions and the
+ * bulk refuse a row about to be stored without a required field outside draft and deleted
+ * (`assertStoredRow` of `@donotdev/functions`, on `storedRequiredIssues` of `@donotdev/core`). A direct browser write
+ * (`FirestoreAdapter`) is checked in the browser for the signed-in caller (`caller()`, CRUD
+ * rule 9: demanded from a caller who supplies it); the hand-written Firestore rules do not
+ * check required fields, so a row a caller who does not supply one creates is stored without it.
+ * A required field no caller supplies (`editable: false`, `technical`) is refused on a non-draft
+ * create unless a custom server function fills it before the write: Firestore has no trigger to.
+ *
+ * @param entity - One entity of the app
+ * @param rules - The app's rules (`describeEntity`)
+ * @returns One gap per rule, `[]` when none
+ */
+function gapsOf({ entity }: EnforcementEntity, rules: EnforcementRules): EntityEnforcementGap[] {
+  const descriptor = rules.describeEntity(entity);
+  const gaps: EntityEnforcementGap[] = [];
+  const gap = (rule: string, reason: string): number => gaps.push({ entity: descriptor.name, rule, reason });
+  const { access, fields } = descriptor;
+  for (const op of OPERATIONS) {
+    if (readsTierOrTenant(access.audience[op])) gap(`access.${op}`, TIER_OR_TENANT);
   }
+  if (access.scope !== null) {
+    gap('scope', `tenant rows (${access.scope}): Firebase reads no tenant memberships. Remove the scope, or use Supabase.`);
+  }
+  if (access.readWhen.length > 0) {
+    gap('access.readWhen', 'read conditions: Firestore rules are not generated from entities (audit item S4). Remove them, or use Supabase.');
+  }
+  for (const [name, field] of Object.entries(fields)) {
+    if (readsTierOrTenant(field.visibleTo)) gap(`fields.${name}.visibility`, TIER_OR_TENANT);
+    const edits = [field.editRule.create, field.editRule.edit];
+    if (edits.some((rule) => 'audience' in rule && rule.derived !== true && readsTierOrTenant(rule.audience))) {
+      gap(`fields.${name}.editable`, TIER_OR_TENANT);
+    }
+    if (field.mirror) gap(`fields.${name}.mirror`, 'a mirror field: no trigger keeps it in step with its source on Firebase. Read the source field instead, or use Supabase.');
+    if (field.value.kind === 'vector') gap(`fields.${name}`, 'a vector field: Firebase has no vector index or search generated from entities. Remove it, or use Supabase.');
+  }
+  return gaps;
 }
 
 /**
@@ -114,8 +153,8 @@ function refuseReadRules(entities: readonly EnforcementEntity[]): void {
  *
  * - `locate`: the app folder (`appDir`, else the nearest folder at or above `outDir` / `cwd`
  *   with a `firebase.json`; throws when there is none); its rules files live there.
- * - `build`: refuses entities that declare read conditions (`access.readWhen`) or mirror
- *   fields (S4: no generated rules to enforce them); then one artifact per rules file the app's `firebase.json` names: kind
+ * - `unenforceable`: the rules of an entity Firebase does not enforce for every caller (see `gapsOf`).
+ * - `build`: refuses an entity with such a rule (the same gaps); then one artifact per rules file the app's `firebase.json` names: kind
  *   `firestore:rules` (`firestore.rules`), kind `storage` (`storage.rules`), content the file.
  *   A named file that does not exist fails the build.
  * - `apply`: deploys the artifacts' targets in one `firebase deploy` (`target.deploy`).
@@ -136,8 +175,17 @@ export const firebaseEnforcement: EnforcementProvider<FirebaseEnforcementTarget>
     return { appDir: app, outDir: outDir ?? app };
   },
 
+  unenforceable: gapsOf,
+
   async build({ appDir, outDir, source }: EnforcementBuildInput): Promise<EnforcementArtifact[]> {
-    refuseReadRules(await source.entities());
+    const entities = await source.entities();
+    if (entities.length > 0) {
+      const rules = await source.rules();
+      const gaps = entities.flatMap((entity) => gapsOf(entity, rules).map((g) => `${g.entity} ${g.rule}: ${g.reason}`));
+      if (gaps.length > 0) {
+        throw new Error(`Firebase cannot enforce these rules (nothing built):\n- ${gaps.join('\n- ')}`);
+      }
+    }
     const app = appDir ?? outDir;
     const configPath = join(app, 'firebase.json');
     const config = JSON.parse(readFileSync(configPath, 'utf8')) as FirebaseJson;

@@ -30,6 +30,7 @@ import type {
   OrderByDirection,
   QueryConstraint,
   QueryDocumentSnapshot,
+  WhereFilterOp,
 } from 'firebase/firestore';
 
 import {
@@ -38,6 +39,7 @@ import {
   wrapCrudError,
 } from '@donotdev/core';
 import type {
+  CrudOperator,
   dndevSchema,
   PaginatedQueryResult,
   QueryOptions,
@@ -65,6 +67,17 @@ export function toOrderDirection(
   direction: string | undefined
 ): OrderByDirection {
   return (direction || 'asc') as OrderByDirection;
+}
+
+/**
+ * Where operator for Firestore.
+ * why: `CrudOperator` also has `contains`, which Firestore has no query for: search UIs never
+ * send it here (`FirestoreAdapter` does not declare `supportsContains`).
+ *
+ * @since 0.5.0
+ */
+export function toWhereFilterOp(operator: CrudOperator): WhereFilterOp {
+  return operator as WhereFilterOp;
 }
 
 /**
@@ -102,7 +115,9 @@ export async function queryFirestore<T>(
     const constraints: QueryConstraint[] = [];
     if (options.where) {
       for (const clause of options.where) {
-        constraints.push(where(clause.field, clause.operator, clause.value));
+        constraints.push(
+          where(clause.field, toWhereFilterOp(clause.operator), clause.value)
+        );
       }
     }
     if (options.orderBy) {

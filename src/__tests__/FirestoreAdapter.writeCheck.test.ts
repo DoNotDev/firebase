@@ -3,8 +3,8 @@
 
 /**
  * @fileoverview FirestoreAdapter runs the shared write check before every write
- * @description `assertCanWrite` (the rule of the CRUD functions and the Supabase adapter)
- * before add / set / update / delete / bulk: a refusal is `permission-denied` and nothing
+ * @description `assertCanWrite` (the rule of the CRUD service and the Supabase adapter), with the
+ * caller built from the ID token claims, before add / set / update / delete / bulk: a refusal is `permission-denied` and nothing
  * reaches Firestore. The Firestore wrapper and the Firebase SDK are mocked. Entity:
  * `contractNoteEntity` (guests create, users update and delete their rows).
  *
@@ -72,7 +72,7 @@ describe('FirestoreAdapter write check (assertCanWrite)', () => {
     fake.calls.length = 0;
     await expect(new FirestoreAdapter().add(COL, { body: 'hi', adminNote: 'x' })).rejects.toMatchObject({
       code: 'permission-denied',
-      details: { field: 'adminNote', rule: 'admin' },
+      details: { field: 'adminNote', rule: expect.stringContaining('admin') },
     });
     expect(fake.calls).toEqual([]);
   });

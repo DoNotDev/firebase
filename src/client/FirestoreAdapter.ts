@@ -37,7 +37,9 @@ import {
   ERROR_CODES,
   getEntityByCollection,
   getRoleFromClaims,
-  USER_ROLES,
+  guestCaller,
+  resolveUserSubscription,
+  SUBSCRIPTION_TIERS,
   wrapCrudError,
   validateWithSchema,
   ensureSpreadable,
@@ -52,6 +54,7 @@ import type {
   QueryOptions,
   PaginatedQueryResult,
   ListSchemaType,
+  Caller,
   WriteAccessCheck,
 } from '@donotdev/core';
 
@@ -83,7 +86,12 @@ import {
   type FirestoreError,
 } from './firestore';
 import { getFirebaseFirestore } from './firestore';
-import { asEntity, queryFirestore, toOrderDirection } from './firestoreQuery';
+import {
+  asEntity,
+  queryFirestore,
+  toOrderDirection,
+  toWhereFilterOp,
+} from './firestoreQuery';
 import { getFirebaseSDK } from './sdk';
 
 /**
@@ -114,8 +122,8 @@ const DESCRIPTORS = new WeakMap<object, ReturnType<typeof describeEntity>>();
  * Works with any collection dynamically (collection name passed per operation)
  *
  * Every write runs the shared write check first (`assertCanWrite`, the rule the CRUD
- * functions and the Supabase adapter run): the caller's role (ID token claims) reaches the
- * operation and every field written is one the role may write. Refused: `permission-denied`,
+ * functions and the Supabase adapter run): the caller (role and tier from the ID token claims) passes
+ * the operation's audience and every field written is one the caller may write. Refused: `permission-denied`,
  * nothing sent. Firestore security rules are not generated: the database itself does not
  * enforce this rule, a direct SDK write bypasses it (server-held data goes through
  * `FunctionsAdapter`).
@@ -205,12 +213,26 @@ export class FirestoreAdapter implements ICrudAdapter {
     }
   }
 
-  /** Role of the caller: `guest` signed out, else from the ID token claims (`getRoleFromClaims`). */
-  private async callerRole(): Promise<string> {
+  /**
+   * The signed-in caller of this adapter's session (`ICrudAdapter.caller`), from the ID token
+   * claims: `guestCaller()` signed out; else uid, role (`getRoleFromClaims`) and effective tier
+   * (the subscription claim's tier while active, else the lowest). No memberships: Firebase
+   * reads no tenants (an entity with a scope is refused at deploy,
+   * `firebaseEnforcement.unenforceable`). The write check below and the CRUD service's
+   * required-field pre-check (CRUD rule 9) read it. UX only, never sent as authority.
+   */
+  async caller(): Promise<Caller> {
     const sdk = getFirebaseSDK();
     const user = sdk.getCurrentUser();
-    if (!user) return USER_ROLES.GUEST;
-    return getRoleFromClaims((await sdk.getIdTokenResult(user)).claims);
+    if (!user) return guestCaller();
+    const { claims } = await sdk.getIdTokenResult(user);
+    const subscription = resolveUserSubscription(user.uid, claims.subscription);
+    return {
+      uid: user.uid,
+      role: getRoleFromClaims(claims),
+      tier: subscription.isActive ? subscription.tier : SUBSCRIPTION_TIERS.FREE,
+      memberships: [],
+    };
   }
 
   /**
@@ -221,7 +243,7 @@ export class FirestoreAdapter implements ICrudAdapter {
    */
   private async checkWrite(
     collectionName: string,
-    checks: ReadonlyArray<Omit<WriteAccessCheck, 'role' | 'uid'>>
+    checks: ReadonlyArray<Omit<WriteAccessCheck, 'caller'>>
   ): Promise<void> {
     const entity = getEntityByCollection(collectionName);
     if (!entity) return;
@@ -230,9 +252,8 @@ export class FirestoreAdapter implements ICrudAdapter {
       descriptor = describeEntity(entity);
       DESCRIPTORS.set(entity, descriptor);
     }
-    const role = await this.callerRole();
-    const uid = getFirebaseSDK().getCurrentUser()?.uid ?? null;
-    for (const check of checks) assertCanWrite(descriptor, { ...check, role, uid });
+    const caller = await this.caller();
+    for (const check of checks) assertCanWrite(descriptor, { ...check, caller });
   }
 
   async set<T>(
@@ -664,7 +685,7 @@ export class FirestoreAdapter implements ICrudAdapter {
       if (options.where) {
         for (const clause of options.where) {
           constraints.push(
-            where(clause.field, clause.operator, clause.value)
+            where(clause.field, toWhereFilterOp(clause.operator), clause.value)
           );
         }
       }

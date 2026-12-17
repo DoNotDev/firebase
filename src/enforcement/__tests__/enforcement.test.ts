@@ -5,21 +5,51 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { EnforcementSource } from '@donotdev/core/server';
+import type { EnforcementRules, EnforcementSource } from '@donotdev/core/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { firebaseEnforcement } from '../index';
 
 const report = { info: vi.fn(), warn: vi.fn() };
-/** The entities are read for the read rules check only; the rules never: a source that fails when asked. */
+
+const GUEST = [{ role: 'guest' }] as const;
+/** A descriptor as `describeEntity` returns it (the parts the gaps read); the entity object carries it. */
+function entityOf(over: {
+  audience?: Partial<Record<'create' | 'read' | 'update' | 'delete', readonly Record<string, unknown>[]>>;
+  scope?: string | null;
+  readWhen?: readonly unknown[];
+  fields?: Record<string, Record<string, unknown>>;
+}) {
+  const field = (extra: Record<string, unknown> = {}) => ({
+    value: { kind: 'text' },
+    visibleTo: GUEST,
+    editRule: { create: { audience: GUEST }, edit: { audience: GUEST } },
+    ...extra,
+  });
+  const descriptor = {
+    name: 'Note',
+    collection: 'notes',
+    access: {
+      audience: { create: [{ role: 'user' }], read: GUEST, update: [{ role: 'user' }], delete: [{ role: 'admin' }], ...over.audience },
+      owners: [],
+      scope: over.scope ?? null,
+      checked: [],
+      readWhen: over.readWhen ?? [],
+    },
+    fields: { id: field({ visibleTo: [] }), body: field(), ...Object.fromEntries(Object.entries(over.fields ?? {}).map(([k, v]) => [k, field(v)])) },
+  };
+  return { name: 'Note', collection: 'notes', descriptor };
+}
+/** Rules whose `describeEntity` reads the descriptor the test entity carries. */
+const rules = { describeEntity: (entity: { descriptor: unknown }) => entity.descriptor } as unknown as EnforcementRules;
 const sourceOf = (entities: readonly Record<string, unknown>[]): EnforcementSource => ({
   entities: () =>
-    Promise.resolve(
-      entities.map((entity) => ({ entity: entity as { name: string; collection: string }, source: String(entity.name) }))
-    ),
-  rules: () => Promise.reject(new Error('rules read')),
+    Promise.resolve(entities.map((entity) => ({ entity: entity as { name: string; collection: string }, source: String(entity.name) }))),
+  rules: () => Promise.resolve(rules),
 });
-const source = sourceOf([{ name: 'Note', collection: 'notes', access: {}, fields: { body: { type: 'text' } } }]);
+const gapsOf = (entity: Record<string, unknown>) =>
+  firebaseEnforcement.unenforceable({ entity: entity as { name: string; collection: string }, source: 'note' }, rules);
+const source = sourceOf([entityOf({})]);
 
 let app: string;
 beforeEach(async () => {
@@ -46,7 +76,7 @@ describe('firebaseEnforcement', () => {
     expect(() => firebaseEnforcement.locate({ cwd: app })).toThrow(/No Firebase app found/);
   });
 
-  it('builds one artifact per rules file firebase.json names, without reading the rules', async () => {
+  it('builds one artifact per rules file firebase.json names, for an entity without gaps', async () => {
     await firebaseApp(
       { firestore: { rules: 'firestore.rules' }, storage: { rules: 'storage.rules' } },
       { 'firestore.rules': 'rules_version = "2"; // fs', 'storage.rules': 'rules_version = "2"; // st' }
@@ -65,15 +95,58 @@ describe('firebaseEnforcement', () => {
     );
   });
 
-  it('refuses read conditions and mirror fields (S4), naming each entity', async () => {
-    await firebaseApp({ firestore: { rules: 'firestore.rules' } }, { 'firestore.rules': 'rules_version = "2";' });
-    const declared = sourceOf([
-      { name: 'Notice', collection: 'notices', access: { readWhen: [{ field: 'endsOn', operator: '>=', value: 'x' }] }, fields: {} },
-      { name: 'Product', collection: 'products', access: {}, fields: { brandStatus: { mirror: { of: 'brandId', field: 'status' } } } },
-    ]);
-    await expect(firebaseEnforcement.build({ appDir: app, outDir: app, source: declared, report })).rejects.toThrow(
-      /audit item S4.*Notice: access\.readWhen; Product: mirror field brandStatus\./
+  it('holds role and owner rules (the CRUD functions enforce them): no gap', () => {
+    expect(
+      gapsOf(
+        entityOf({
+          audience: { create: [{ owner: true }], read: [{ owner: true }, { role: 'admin' }], update: [{ role: 'user', owner: true }, { role: 'admin' }] },
+          fields: {
+            notes: { visibleTo: [{ owner: true }, { role: 'admin' }] },
+            internal: { visibleTo: [{ role: 'admin' }], editRule: { create: { audience: [{ role: 'admin' }] }, edit: { locked: 'technical' } } },
+          },
+        })
+      )
+    ).toEqual([]);
+  });
+
+  it('names a gap per rule Firebase cannot hold, with the rule as the entity declares it', () => {
+    const gaps = gapsOf(
+      entityOf({
+        audience: {
+          read: [{ tier: 'pro' }, { role: 'admin' }],
+          update: [{ tenantRole: true }, { role: 'admin' }],
+        },
+        scope: 'siteId',
+        readWhen: [{ field: 'endsOn', operator: '>=', value: 'x' }],
+        fields: {
+          proTip: { visibleTo: [{ tier: 'pro' }, { role: 'admin' }] },
+          tiered: { editRule: { create: { audience: [{ tier: 'pro' }] }, edit: { locked: 'program' } } },
+          copy: { mirror: { of: 'brandId', field: 'status' } },
+          embedding: { value: { kind: 'vector' } },
+        },
+      })
     );
+    expect(gaps.map((gap) => gap.rule)).toEqual([
+      'access.read',
+      'access.update',
+      'scope',
+      'access.readWhen',
+      'fields.proTip.visibility',
+      'fields.tiered.editable',
+      'fields.copy.mirror',
+      'fields.embedding',
+    ]);
+    expect(gaps.every((gap) => gap.entity === 'Note' && gap.reason.length > 0)).toBe(true);
+  });
+
+  it('refuses the build of an entity with a gap, naming it; builds without entities for an entity without gaps', async () => {
+    await firebaseApp({ firestore: { rules: 'firestore.rules' } }, { 'firestore.rules': 'rules_version = "2";' });
+    const declared = sourceOf([entityOf({ scope: 'siteId' })]);
+    await expect(firebaseEnforcement.build({ appDir: app, outDir: app, source: declared, report })).rejects.toThrow(
+      /Note scope: tenant rows \(siteId\)/
+    );
+    const none: EnforcementSource = { entities: () => Promise.resolve([]), rules: () => Promise.reject(new Error('rules read')) };
+    await expect(firebaseEnforcement.build({ appDir: app, outDir: app, source: none, report })).resolves.toHaveLength(1);
   });
 
   it('deploys the targets of the artifacts in one deploy, none without rules', async () => {
